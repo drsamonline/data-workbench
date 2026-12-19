@@ -1,5 +1,11 @@
 # data-workbench
 
+<!-- visual:start -->
+<p align="center">
+  <img src="assets/readme/card.svg" alt="data-workbench: Open a CSV, TSV or JSON file and ask it a question - offline, in the browser, on the machine the data is already on. No upload, no account, no server, no CDN." width="100%">
+</p>
+<!-- visual:end -->
+
 **Open a CSV, TSV or JSON file and ask it a question — offline, in the browser, on the machine the
 data is already on.** No upload, no account, no server, no CDN.
 
