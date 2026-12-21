@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>data-workbench — open a file, ask it a question</title>
+<style>
+  :root { --bg:#0b1f26; --panel:#12333d; --line:#1f4b57; --ink:#e6f2f0; --muted:#9fb3bb; --accent:#6ee7a0; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding:18px 22px; border-bottom:1px solid var(--line); display:flex; gap:14px; align-items:baseline; flex-wrap:wrap; }
+  h1 { font-size:18px; margin:0; letter-spacing:.2px; }
+  .muted { color:var(--muted); font-size:13px; }
+  main { padding:18px 22px; display:grid; gap:16px; }
+  .drop { border:1px dashed var(--line); border-radius:10px; padding:22px; text-align:center; color:var(--muted); }
+  .drop.over { border-color:var(--accent); color:var(--ink); }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  input[type=text] { flex:1 1 420px; min-width:240px; background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:10px 12px; font:14px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button { background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:9px 14px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .panel { border:1px solid var(--line); border-radius:10px; overflow:auto; max-height:52vh; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { position:sticky; top:0; background:var(--panel); font-weight:600; }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .status { font-size:13px; color:var(--muted); min-height:20px; }
+  .status.error { color:#ff9d9d; }
+  .chart { border:1px solid var(--line); border-radius:10px; overflow:auto; }
+  .hint { font-size:12px; color:var(--muted); }
+  code { background:var(--panel); padding:1px 5px; border-radius:4px; font-size:12px; }
+</style>
+<meta name="description" content="">
+<link rel="canonical" href="https://drsamonline.github.io/data-workbench/play/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="data-workbench — live demo">
+<meta property="og:description" content="">
+<meta property="og:url" content="https://drsamonline.github.io/data-workbench/play/">
+<meta name="twitter:card" content="summary">
+<meta name="robots" content="index, follow">
+</head>
+<body>
+<header>
+  <h1>data-workbench</h1>
+  <span class="muted">Offline. No upload, no account, no CDN — the file never leaves this machine.</span>
+</header>
+
+<main>
+  <div class="drop" id="drop">
+    Drop a <strong>CSV</strong>, <strong>TSV</strong> or <strong>JSON</strong> file here, or
+    <label style="text-decoration:underline;cursor:pointer">choose one<input type="file" id="file" accept=".csv,.tsv,.txt,.json" hidden></label>.
+    <div class="hint" id="loaded">nothing loaded</div>
+  </div>
+
+  <div class="row">
+    <input type="text" id="sql" placeholder="SELECT city, SUM(amount) AS total FROM t GROUP BY city ORDER BY total DESC LIMIT 10" disabled>
+    <button id="run" disabled>Run</button>
+    <button id="export" disabled>Export CSV</button>
+  </div>
+  <div class="hint">
+    The subset: <code>SELECT cols | * | COUNT/SUM/AVG/MIN/MAX(…)</code>, <code>WHERE</code> with
+    <code>= != &lt; &lt;= &gt; &gt;=</code>, <code>LIKE</code>, <code>IS NULL</code>,
+    <code>AND/OR</code>, <code>GROUP BY</code>, <code>ORDER BY</code>, <code>LIMIT</code>.
+    Anything else is refused rather than guessed.
+  </div>
+
+  <div class="status" id="status"></div>
+  <div class="panel"><table id="grid"><thead></thead><tbody></tbody></table></div>
+  <div class="chart" id="chart"></div>
+</main>
+
+<script src="workbench.js"></script>
+<script>
+(function () {
+  "use strict";
+  var table = null, result = null;
+  var $ = function (id) { return document.getElementById(id); };
+
+  function say(message, isError) {
+    $("status").textContent = message || "";
+    $("status").className = "status" + (isError ? " error" : "");
+  }
+
+  function render(columns, rows) {
+    var head = "<tr>" + columns.map(function (c) { return "<th>" + c + "</th>"; }).join("") + "</tr>";
+    var types = Workbench.inferTypes({ columns: columns, rows: rows });
+    var body = rows.slice(0, 500).map(function (row) {
+      return "<tr>" + columns.map(function (c) {
+        var v = row[c] === null || row[c] === undefined ? "" : String(row[c]);
+        var cls = types[c] === "number" ? ' class="num"' : "";
+        return "<td" + cls + ">" + v.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</td>";
+      }).join("") + "</tr>";
+    }).join("");
+    $("grid").tHead.innerHTML = head;
+    $("grid").tBodies[0].innerHTML = body;
+    if (rows.length > 500) say("showing the first 500 of " + rows.length + " rows");
+  }
+
+  function load(name, text) {
+    try {
+      table = /\.json$/i.test(name) ? Workbench.parseJSON(text) : Workbench.parseCSV(text, { delimiter: /\.tsv$/i.test(name) ? "\t" : "," });
+      if (!table.columns.length) throw new Error("the file has no header row");
+      result = null;
+      $("loaded").textContent = name + " — " + table.rows.length + " rows, " + table.columns.length + " columns";
+      $("sql").disabled = false; $("run").disabled = false; $("export").disabled = true;
+      $("sql").value = "SELECT * FROM t LIMIT 100";
+      $("chart").innerHTML = "";
+      render(table.columns, table.rows.slice(0, 500));
+      say("");
+      run();
+    } catch (e) { say(e.message, true); }
+  }
+
+  function run() {
+    if (!table) return;
+    try {
+      result = Workbench.query(table, $("sql").value);
+      render(result.columns, result.rows);
+      $("export").disabled = result.rows.length === 0;
+      $("chart").innerHTML = "";
+      var numeric = result.columns.filter(function (c) {
+        return result.rows.some(function (r) { return typeof r[c] === "number"; });
+      });
+      if (numeric.length && result.rows.length > 1) {
+        var label = result.columns.filter(function (c) { return numeric.indexOf(c) === -1; })[0] || numeric[0];
+        var value = numeric[0];
+        try {
+          $("chart").innerHTML = Workbench.chart(result.rows, { label: label, value: value, width: 720, height: 300 });
+        } catch (e) { /* a chart of no numbers is not an error worth shouting about */ }
+      }
+      say(result.rows.length + " row(s)");
+    } catch (e) { say(e.message, true); }
+  }
+
+  function readFile(file) {
+    var reader = new FileReader();
+    reader.onload = function () { load(file.name, String(reader.result)); };
+    reader.readAsText(file);
+  }
+
+  $("file").addEventListener("change", function (e) { if (e.target.files[0]) readFile(e.target.files[0]); });
+  $("run").addEventListener("click", run);
+  $("sql").addEventListener("keydown", function (e) { if (e.key === "Enter") run(); });
+  $("export").addEventListener("click", function () {
+    if (!result) return;
+    var blob = new Blob([Workbench.toCSV(result.columns, result.rows)], { type: "text/csv" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "result.csv";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
+  var drop = $("drop");
+  ["dragenter", "dragover"].forEach(function (t) { drop.addEventListener(t, function (e) { e.preventDefault(); drop.classList.add("over"); }); });
+  ["dragleave", "drop"].forEach(function (t) { drop.addEventListener(t, function (e) { e.preventDefault(); drop.classList.remove("over"); }); });
+  drop.addEventListener("drop", function (e) {
+    var file = e.dataTransfer.files[0];
+    if (file) readFile(file);
+  });
+})();
+</script>
+</body>
+</html>
